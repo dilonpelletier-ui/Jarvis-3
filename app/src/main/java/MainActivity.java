@@ -29,6 +29,11 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import org.json.JSONObject;
 
 /** Jarvis: opens your Jarvis server (the Cloudflare link) full screen like an app. */
 public class MainActivity extends Activity {
@@ -37,6 +42,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private ValueCallback<Uri[]> filePicker;
     private boolean dialogOpen = false;
+    private boolean retried = false;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -62,7 +68,7 @@ public class MainActivity extends Activity {
 
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageStarted(WebView v, String url, Bitmap icon) { bar.setVisibility(View.VISIBLE); }
-            @Override public void onPageFinished(WebView v, String url) { bar.setVisibility(View.GONE); }
+            @Override public void onPageFinished(WebView v, String url) { bar.setVisibility(View.GONE); retried = false; }
 
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
@@ -86,14 +92,14 @@ public class MainActivity extends Activity {
             }
 
             @Override public void onReceivedHttpError(WebView v, WebResourceRequest r, android.webkit.WebResourceResponse e) {
-                if (r.isForMainFrame() && e.getStatusCode() >= 500) askForLink();   // tunnel is down or the link changed
+                if (r.isForMainFrame() && e.getStatusCode() >= 500) reconnect();   // tunnel is down or the link changed
             }
 
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame()) {
                     v.loadData("<html><body style='font-family:sans-serif;text-align:center;padding:40px;color:#444'>"
-                            + "<h2>Can't reach Jarvis</h2><p>Jarvis may be offline, or the link changed.</p></body></html>", "text/html", "utf-8");
-                    askForLink();
+                            + "<h2>Can't reach Jarvis</h2><p>Jarvis may be offline. Start it on your PC, then reopen the app.</p></body></html>", "text/html", "utf-8");
+                    reconnect();
                 }
             }
         });
@@ -136,9 +142,50 @@ public class MainActivity extends Activity {
     }
 
     private void start(Intent i) {
-        boolean change = i != null && false;
-        if (change || prefs.getString("url", "").isEmpty()) askForLink();
-        else web.loadUrl(prefs.getString("url", ""));
+        if (prefs.getString("session", "").isEmpty()) askForLink();
+        else connect();
+    }
+
+    /** Finds Jarvis's current link by itself using the Session ID, then opens it. */
+    private void connect() {
+        final String id = prefs.getString("session", "").trim();
+        if (id.startsWith("http")) { prefs.edit().putString("url", id).apply(); web.loadUrl(id); return; }
+        new Thread(() -> {
+            String link = null;
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL("https://ntfy.sh/" + id + "-link/json?poll=1&since=all").openConnection();
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
+                BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream()));
+                String line;
+                while ((line = r.readLine()) != null) {
+                    try {
+                        JSONObject o = new JSONObject(line);
+                        String m = o.optString("message", "").trim();
+                        if ("message".equals(o.optString("event")) && m.startsWith("http")) link = m;   // the last one is the newest
+                    } catch (Exception ignored) { }
+                }
+                r.close();
+            } catch (Exception ignored) { }
+            final String found = link;
+            runOnUiThread(() -> {
+                if (found == null) {
+                    web.loadData("<html><body style='font-family:sans-serif;text-align:center;padding:40px;color:#444'>"
+                            + "<h2>Jarvis is offline</h2><p>Start Jarvis on your PC, then reopen the app.<br>(Or check your Session ID.)</p></body></html>", "text/html", "utf-8");
+                    Toast.makeText(this, "Could not find Jarvis. Is it running?", Toast.LENGTH_LONG).show();
+                } else {
+                    prefs.edit().putString("url", found).apply();
+                    web.loadUrl(found);
+                }
+            });
+        }).start();
+    }
+
+    /** The link may have changed: look it up again once, then give up quietly. */
+    private void reconnect() {
+        if (retried) return;
+        retried = true;
+        connect();
     }
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); start(i); }
@@ -150,25 +197,24 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
         box.setPadding(pad, pad / 2, pad, 0);
-        EditText link = field("Jarvis link (https://...trycloudflare.com)", prefs.getString("url", ""), InputType.TYPE_TEXT_VARIATION_URI);
+        EditText link = field("Session ID (from your PC)", prefs.getString("session", ""), InputType.TYPE_TEXT_VARIATION_URI);
         EditText name = field("Your name", prefs.getString("name", ""), InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         EditText pass = field("Password", prefs.getString("pass", ""), InputType.TYPE_TEXT_VARIATION_PASSWORD);
         box.addView(link); box.addView(name); box.addView(pass);
 
         new AlertDialog.Builder(this)
                 .setTitle("Connect to Jarvis")
-                .setMessage("Paste the link from the \"Jarvis is now online\" email.")
+                .setMessage("Enter the Session ID shown in the Jarvis window or the \"Jarvis is now online\" email. You only do this once.")
                 .setView(box)
-                .setCancelable(!prefs.getString("url", "").isEmpty())
+                .setCancelable(!prefs.getString("session", "").isEmpty())
                 .setPositiveButton("Connect", (d, w) -> {
                     String u = link.getText().toString().trim();
-                    if (!u.isEmpty() && !u.startsWith("http")) u = "https://" + u;
-                    prefs.edit().putString("url", u)
+                    prefs.edit().putString("session", u)
                             .putString("name", name.getText().toString().trim().isEmpty() ? "guest" : name.getText().toString().trim())
                             .putString("pass", pass.getText().toString())
                             .putBoolean("authTried", false).apply();
                     CookieManager.getInstance().removeAllCookies(null);
-                    if (!u.isEmpty()) web.loadUrl(u);
+                    if (!u.isEmpty()) { retried = false; connect(); }
                 })
                 .setOnDismissListener(d -> dialogOpen = false)
                 .show();
