@@ -153,7 +153,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String link = null;
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL("https://ntfy.sh/" + id + "-link/json?poll=1&since=all").openConnection();
+                HttpURLConnection c = (HttpURLConnection) new URL("https://ntfy.sh/jarvis-" + id.toLowerCase() + "-link/json?poll=1&since=all").openConnection();
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(15000);
                 BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream()));
